@@ -1,0 +1,46 @@
+# The core extension for ARMv7 with the soft-float calling convention (Debian's armel, Tizen's TVs), which upstream doesn't
+# publish: its ARMv7 library is hard-float. A static library, from upstream's unchanged sources and with its own options.
+# This branch has none of upstream's workflows for pushes, so that only this one runs.
+name: armel
+on:
+  push:
+    branches: [tizen-armel]
+
+permissions: {}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write # Publishes the release.
+    env:
+      TARGET: armv7-unknown-linux-gnueabi
+      LIBRARY: libpowersync_armv7-softfloat.linux.a
+      TAG: ci-armel-0.5.5-1
+    steps:
+      - uses: actions/checkout@v4
+        with: { submodules: true, persist-credentials: false }
+      - name: Install Rust and the headers for ARM
+        run: |
+          rustup toolchain install # The one in rust-toolchain.toml.
+          sudo apt-get update -q && sudo apt-get install -yq gcc-arm-linux-gnueabi libc6-dev-armel-cross llvm clang binutils-arm-linux-gnueabi >/dev/null
+      - name: Build
+        run: |
+          cargo rustc -p powersync_loadable -Z build-std=panic_abort,core,alloc --features nightly --release --target $TARGET --crate-type staticlib
+          cp target/$TARGET/release/libpowersync.a $LIBRARY
+      - name: Check
+        run: |
+          arm-linux-gnueabi-readelf -A $LIBRARY > attributes.txt
+          grep -E 'Tag_(CPU_arch|CPU_arch_profile|FP_arch|ABI_VFP_args)' attributes.txt | sort | uniq -c
+          ! grep -q 'Tag_ABI_VFP_args: VFP registers' attributes.txt
+          tool/check_kernel_helpers.py $LIBRARY
+          # Links, and loads with nothing but the C library.
+          arm-linux-gnueabi-gcc -shared -o check.so -Wl,-u,sqlite3_powersync_init $LIBRARY -Wl,-z,defs -ldl
+          arm-linux-gnueabi-readelf -d check.so | grep NEEDED
+          sha256sum $LIBRARY | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Publish
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh release create $TAG $LIBRARY LICENSE NOTICE -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "$TAG" \
+            --notes "PowerSync's core extension 0.5.5 for ARMv7 with the soft-float calling convention, from upstream's unchanged sources (Apache 2.0, see LICENSE and NOTICE)."
